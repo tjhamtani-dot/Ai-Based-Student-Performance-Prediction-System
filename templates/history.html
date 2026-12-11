@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}History - Student Performance Prediction{% endblock %}
+{% block content %}
+<div class="mb">
+  <h1>Prediction history</h1>
+  <p class="sub">Every prediction made, newest first (up to 500 shown).</p>
+</div>
+
+<div class="card">
+  <form method="get" class="filters">
+    <div class="field">
+      <label for="category">Category</label>
+      <select id="category" name="category">
+        <option value="">All</option>
+        {% for c in ['High', 'Average', 'At-Risk'] %}
+          <option value="{{ c }}" {{ 'selected' if c == category }}>{{ c }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="section">Class / section</label>
+      <select id="section" name="section">
+        <option value="">All</option>
+        {% for s in sections %}
+          <option value="{{ s }}" {{ 'selected' if s == section }}>{{ s }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div style="display:flex;gap:8px">
+      <button class="btn small" type="submit">Filter</button>
+      <a class="btn small ghost" href="{{ url_for('export_csv') }}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        Export all (CSV)
+      </a>
+    </div>
+  </form>
+
+  <div class="table-toolbar" style="margin-top:20px;border-top:1px solid var(--line);padding-top:16px">
+    <div style="font-size:13.5px;color:var(--muted)">
+      Showing <strong>{{ rows | length }}</strong> records
+    </div>
+    {% if rows %}
+    <div class="search-input-wrap">
+      <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+      <input type="text" placeholder="Instant table search..." data-table-search="history-table" aria-label="Search history table">
+    </div>
+    {% endif %}
+  </div>
+
+  {% if rows %}
+  <div class="table-wrap">
+    <table id="history-table" class="sortable">
+      <thead>
+        <tr>
+          <th data-sortable>Student</th>
+          <th data-sortable>Class</th>
+          <th data-sortable>Attend.</th>
+          <th data-sortable>Assign.</th>
+          <th data-sortable>Prev.</th>
+          <th data-sortable>Study h</th>
+          <th data-sortable>Category</th>
+          <th data-sortable>Conf.</th>
+          <th data-sortable>When (UTC)</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td>
+            <strong>{{ r.name }}</strong>
+            <span class="hint">({{ r.student_id }})</span>
+          </td>
+          <td>{{ r.class_section or '-' }}</td>
+          <td>{{ r.attendance }}%</td>
+          <td>{{ r.assignment_score }}</td>
+          <td>{{ r.previous_grade }}</td>
+          <td>{{ r.study_hours }}</td>
+          <td><span class="badge {{ r.predicted_class }}">{{ r.predicted_class }}</span></td>
+          <td>{{ (r.confidence * 100) | round(0) | int }}%</td>
+          <td class="hint">{{ r.generated_at }}</td>
+          <td style="text-align:right">
+            <a class="btn small ghost" href="{{ url_for('result', pid=r.prediction_id) }}">View</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <p class="empty">No predictions match.</p>
+  {% endif %}
+</div>
+{% endblock %}
