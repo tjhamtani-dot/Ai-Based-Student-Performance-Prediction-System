@@ -141,15 +141,40 @@ def create_app(test_config=None):
     @login_required(*staff)
     def dashboard():
         db = database.get_db()
-        rows = db.execute(latest_predictions_sql()).fetchall()
+        section = request.args.get("section", "").strip()
+        all_rows = db.execute(latest_predictions_sql()).fetchall()
+
+        section_counts = {}
+        for r in all_rows:
+            sec = r["class_section"] or "Unassigned"
+            section_counts[sec] = section_counts.get(sec, 0) + 1
+        section_counts = dict(sorted(section_counts.items()))
+
+        if section:
+            if section == "Unassigned":
+                rows = [r for r in all_rows if not r["class_section"]]
+                recent = db.execute(
+                    database.PREDICTION_JOIN + " WHERE s.class_section='' ORDER BY p.prediction_id DESC LIMIT 8"
+                ).fetchall()
+            else:
+                rows = [r for r in all_rows if r["class_section"] == section]
+                recent = db.execute(
+                    database.PREDICTION_JOIN + " WHERE s.class_section=? ORDER BY p.prediction_id DESC LIMIT 8",
+                    (section,),
+                ).fetchall()
+        else:
+            rows = all_rows
+            recent = db.execute(
+                database.PREDICTION_JOIN + " ORDER BY p.prediction_id DESC LIMIT 8").fetchall()
+
         counts = {"High": 0, "Average": 0, "At-Risk": 0}
         for r in rows:
             counts[r["predicted_class"]] += 1
         total = len(rows)
         at_risk = [r for r in rows if r["predicted_class"] == "At-Risk"][:8]
-        recent = db.execute(
-            database.PREDICTION_JOIN + " ORDER BY p.prediction_id DESC LIMIT 8").fetchall()
         return render_template("dashboard.html", counts=counts, total=total,
+                               total_all=len(all_rows), section=section,
+                               section_counts=section_counts,
                                at_risk=at_risk, recent=recent,
                                accuracy=predictor.model_accuracy())
 
@@ -170,46 +195,71 @@ def create_app(test_config=None):
             return redirect(url_for("result", pid=pid))
         return render_template("predict.html", form={})
 
+    def recent_batches(db, limit=20):
+        return db.execute(
+            "SELECT b.*, u.name AS uploader_name FROM upload_batches b"
+            " LEFT JOIN users u ON u.user_id = b.uploaded_by"
+            " ORDER BY b.batch_id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
     # ------------------------------------------------------------- batch (CSV)
     @app.route("/upload", methods=["GET", "POST"])
     @login_required(*staff)
     def upload():
+        db = database.get_db()
         if request.method == "POST":
             f = request.files.get("file")
             if not f or not f.filename:
                 flash("Choose a CSV file to upload.", "error")
-                return render_template("upload.html", columns=CSV_COLUMNS), 400
+                return render_template("upload.html", columns=CSV_COLUMNS, batches=recent_batches(db)), 400
             try:
                 text = f.read().decode("utf-8-sig")
             except UnicodeDecodeError:
                 flash("File must be UTF-8 encoded CSV.", "error")
-                return render_template("upload.html", columns=CSV_COLUMNS), 400
+                return render_template("upload.html", columns=CSV_COLUMNS, batches=recent_batches(db)), 400
             reader = csv.DictReader(io.StringIO(text))
             missing = [c for c in CSV_COLUMNS if c not in (reader.fieldnames or [])]
             if missing:
                 flash("Missing column(s): " + ", ".join(missing), "error")
-                return render_template("upload.html", columns=CSV_COLUMNS), 400
+                return render_template("upload.html", columns=CSV_COLUMNS, batches=recent_batches(db)), 400
 
             rows = list(reader)
             if len(rows) > MAX_BATCH_ROWS:
                 flash(f"Too many rows ({len(rows)}). The limit is {MAX_BATCH_ROWS} per upload.", "error")
-                return render_template("upload.html", columns=CSV_COLUMNS), 400
+                return render_template("upload.html", columns=CSV_COLUMNS, batches=recent_batches(db)), 400
 
-            db = database.get_db()
-            saved, rejected = [], []
+            cur = db.execute(
+                "INSERT INTO upload_batches (filename, uploaded_by) VALUES (?,?)",
+                (f.filename, g.user["user_id"]),
+            )
+            batch_id = cur.lastrowid
+
+            saved, rejected, sections_seen = [], [], set()
             for line_no, row in enumerate(rows, start=2):  # line 1 is the header
                 sid, name, section, clean, errors = parse_form_record(row)
                 if errors:
                     rejected.append({"line": line_no, "student_id": sid, "errors": "; ".join(errors)})
                     continue
+                if section:
+                    sections_seen.add(section)
                 result = predictor.predict(clean)
-                pid = database.save_prediction(db, g.user["user_id"], sid, name, section, clean, result)
+                pid = database.save_prediction(
+                    db, g.user["user_id"], sid, name, section, clean, result, batch_id=batch_id
+                )
                 saved.append({"pid": pid, "student_id": sid, "name": name,
+                              "class_section": section,
                               "predicted_class": result["predicted_class"],
                               "confidence": result["confidence"]})
+
+            db.execute(
+                "UPDATE upload_batches SET saved_count=?, rejected_count=?, sections=? WHERE batch_id=?",
+                (len(saved), len(rejected), ", ".join(sorted(sections_seen)), batch_id),
+            )
             db.commit()
-            return render_template("batch_result.html", saved=saved, rejected=rejected)
-        return render_template("upload.html", columns=CSV_COLUMNS)
+            return render_template("batch_result.html", saved=saved, rejected=rejected,
+                                   batch_id=batch_id, filename=f.filename)
+        return render_template("upload.html", columns=CSV_COLUMNS, batches=recent_batches(db))
 
     @app.route("/sample.csv")
     @login_required(*staff)
@@ -270,22 +320,50 @@ def create_app(test_config=None):
     @app.route("/history")
     @login_required(*staff)
     def history():
+        db = database.get_db()
         category = request.args.get("category", "")
         section = request.args.get("section", "").strip()
+        batch_id = request.args.get("batch_id", type=int)
+
         sql = database.PREDICTION_JOIN + " WHERE 1=1"
         args = []
         if category in ("High", "Average", "At-Risk"):
             sql += " AND p.predicted_class=?"
             args.append(category)
         if section:
-            sql += " AND s.class_section=?"
-            args.append(section)
+            if section == "Unassigned":
+                sql += " AND s.class_section=''"
+            else:
+                sql += " AND s.class_section=?"
+                args.append(section)
+        if batch_id:
+            sql += " AND p.batch_id=?"
+            args.append(batch_id)
         sql += " ORDER BY p.prediction_id DESC LIMIT 500"
-        rows = database.get_db().execute(sql, args).fetchall()
-        sections = [r[0] for r in database.get_db().execute(
+        rows = db.execute(sql, args).fetchall()
+
+        sec_rows = db.execute(
+            "SELECT CASE WHEN s.class_section='' THEN 'Unassigned' ELSE s.class_section END AS sec,"
+            " COUNT(*) AS cnt FROM predictions p"
+            " JOIN academic_records r ON r.record_id=p.record_id"
+            " JOIN students s ON s.student_id=r.student_id"
+            " GROUP BY sec ORDER BY sec"
+        ).fetchall()
+        section_counts = {r["sec"]: r["cnt"] for r in sec_rows}
+        total_all = sum(section_counts.values())
+        sections = [r[0] for r in db.execute(
             "SELECT DISTINCT class_section FROM students WHERE class_section<>'' ORDER BY 1")]
+
+        batches = recent_batches(db, limit=15)
+        selected_batch = None
+        if batch_id:
+            selected_batch = db.execute("SELECT * FROM upload_batches WHERE batch_id=?", (batch_id,)).fetchone()
+
         return render_template("history.html", rows=rows, category=category,
-                               section=section, sections=sections)
+                               section=section, sections=sections,
+                               section_counts=section_counts, total_all=total_all,
+                               batches=batches, batch_id=batch_id,
+                               selected_batch=selected_batch)
 
     @app.route("/export.csv")
     @login_required(*staff)

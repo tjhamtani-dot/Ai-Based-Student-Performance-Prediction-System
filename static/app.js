@@ -15,6 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initCsvDropzone();
   initTableFeatures();
   initQuickFillLogin();
+  initLoginForm();
 });
 
 /* ==========================================================================
@@ -749,6 +750,23 @@ function initQuickFillLogin() {
         passwordInput.classList.remove('pulse-highlight');
       }, 500);
     });
+  });
+}
+
+function initLoginForm() {
+  const loginForm = document.querySelector('.login-card form');
+  if (!loginForm) return;
+
+  loginForm.addEventListener('submit', () => {
+    const submitBtn = loginForm.querySelector('button[type="submit"]');
+    if (submitBtn && !submitBtn.disabled) {
+      submitBtn.disabled = true;
+      submitBtn.classList.add('btn-loading');
+      submitBtn.innerHTML = `
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Logging in...</span>
+      `;
+    }
   });
 }
 

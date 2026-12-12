@@ -1,10 +1,39 @@
 {% extends "base.html" %}
 {% block title %}Dashboard - Student Performance Prediction{% endblock %}
 {% block content %}
-<div class="mb">
-  <h1>Dashboard</h1>
-  <p class="sub">Latest prediction for every student and overall performance overview.</p>
+<div class="mb" style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap">
+  <div>
+    <h1>Dashboard{% if section %} &middot; Class {{ section }}{% endif %}</h1>
+    <p class="sub">
+      {% if section %}
+        Showing latest predictions for <strong>Class {{ section }}</strong>.
+      {% else %}
+        Latest prediction for every student across all classes &amp; sections.
+      {% endif %}
+    </p>
+  </div>
+  {% if section %}
+    <a class="btn small ghost" href="{{ url_for('history', section=section) }}">Open {{ section }} history &rarr;</a>
+  {% endif %}
 </div>
+
+{% if total_all %}
+<div class="section-bar" aria-label="Filter dashboard by class or section">
+  <span class="hint" style="font-weight:600;text-transform:uppercase;letter-spacing:0.04em">Class / Section:</span>
+  <div class="section-pills">
+    <a href="{{ url_for('dashboard') }}" class="section-pill {{ 'active' if not section }}">
+      <span>All Classes</span>
+      <span class="pill-count">{{ total_all }}</span>
+    </a>
+    {% for sec, cnt in section_counts.items() %}
+    <a href="{{ url_for('dashboard', section=sec) }}" class="section-pill {{ 'active' if section == sec }}">
+      <span>{{ sec }}</span>
+      <span class="pill-count">{{ cnt }}</span>
+    </a>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
 
 <div class="grid cols-4">
   <div class="stat-card stat-brand stat">
@@ -117,7 +146,7 @@
   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
     <h2 style="margin:0">Recent predictions</h2>
     {% if recent %}
-      <a class="hint" href="{{ url_for('history') }}">View all history &rarr;</a>
+      <a class="hint" href="{{ url_for('history', section=section) if section else url_for('history') }}">View all history &rarr;</a>
     {% endif %}
   </div>
   {% if recent %}
